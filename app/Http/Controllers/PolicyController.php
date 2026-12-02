@@ -4,8 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\StorePolicyRequest;
 use App\Http\Requests\UpdatePolicyRequest;
-use App\Models\Policy;
 use App\Models\Agent;
+use App\Models\Policy;
 use App\Models\Promoter;
 use App\Services\ProductCommissionService;
 use Illuminate\Http\Request;
@@ -13,9 +13,7 @@ use Inertia\Inertia;
 
 class PolicyController extends Controller
 {
-    public function __construct(private ProductCommissionService $productCommissionService)
-    {
-    }
+    public function __construct(private ProductCommissionService $productCommissionService) {}
 
     /**
      * Obtiene el mapa de producto → { agent_percentage, promoter_percentage }
@@ -26,19 +24,21 @@ class PolicyController extends Controller
         return $this->productCommissionService->map();
     }
 
-    public function index()
+    public function index(Request $request)
     {
-        $policies = Policy::with('agent.promoter')->latest()->get();
+        $user = $request->user();
+        $policies = Policy::with('agent.promoter')->visibleTo($user)->latest()->get();
+
         return Inertia::render('Policies/Index', [
             'policies' => $policies,
-            'promoters' => Promoter::orderBy('name')->get(),
+            'promoters' => Promoter::query()->visibleTo($user)->orderBy('name')->get(),
         ]);
     }
 
-    public function create()
+    public function create(Request $request)
     {
         return Inertia::render('Policies/Create', [
-            'agents' => Agent::where('is_active', true)->orderBy('name')->get(),
+            'agents' => Agent::where('is_active', true)->visibleTo($request->user())->orderBy('name')->get(),
             'productCommissionMap' => $this->getProductCommissionMap(),
         ]);
     }
@@ -47,7 +47,11 @@ class PolicyController extends Controller
     {
         $validated = $request->validated();
 
+        // El agente debe estar dentro del alcance de datos del usuario
+        $this->authorize('view', Agent::findOrFail($validated['agent_id']));
+
         Policy::create($validated);
+
         return redirect()->route('policies.index')->with('success', 'Póliza creada exitosamente.');
     }
 
@@ -56,8 +60,10 @@ class PolicyController extends Controller
      */
     public function updateStatus(Request $request, Policy $policy)
     {
+        $this->authorize('update', $policy);
+
         $validated = $request->validate([
-            'status' => 'required|string|in:' . implode(',', Policy::STATUSES),
+            'status' => 'required|string|in:'.implode(',', Policy::STATUSES),
         ], [
             'status.in' => 'El estatus seleccionado no es válido.',
         ]);
@@ -69,32 +75,47 @@ class PolicyController extends Controller
 
     public function show(Policy $policy)
     {
+        $this->authorize('view', $policy);
+
         $policy->load('agent.promoter');
+
         return Inertia::render('Policies/Show', [
-            'policy' => $policy
+            'policy' => $policy,
         ]);
     }
 
-    public function edit(Policy $policy)
+    public function edit(Request $request, Policy $policy)
     {
+        $this->authorize('update', $policy);
+
         return Inertia::render('Policies/Edit', [
             'policy' => $policy,
-            'agents' => Agent::where('is_active', true)->orderBy('name')->get(),
+            'agents' => Agent::where('is_active', true)->visibleTo($request->user())->orderBy('name')->get(),
             'productCommissionMap' => $this->getProductCommissionMap(),
         ]);
     }
 
     public function update(UpdatePolicyRequest $request, Policy $policy)
     {
+        $this->authorize('update', $policy);
+
         $validated = $request->validated();
 
+        if (isset($validated['agent_id']) && (int) $validated['agent_id'] !== (int) $policy->agent_id) {
+            $this->authorize('view', Agent::findOrFail($validated['agent_id']));
+        }
+
         $policy->update($validated);
+
         return redirect()->route('policies.index')->with('success', 'Póliza actualizada exitosamente.');
     }
 
     public function destroy(Policy $policy)
     {
+        $this->authorize('delete', $policy);
+
         $policy->delete();
+
         return redirect()->route('policies.index')->with('success', 'Póliza eliminada.');
     }
 }

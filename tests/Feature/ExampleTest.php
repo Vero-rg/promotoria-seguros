@@ -9,10 +9,9 @@ class ExampleTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_returns_a_successful_response()
+    public function test_root_redirects_to_the_login_page()
     {
-        $response = $this->get('/');
-
-        $response->assertStatus(200);
+        // La raíz redirige al login; no expone ninguna vista pública.
+        $this->get('/')->assertRedirect('/login');
     }
 }
