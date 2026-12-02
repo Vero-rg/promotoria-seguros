@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\DataScope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -11,7 +12,9 @@ class Policy extends Model
     use HasFactory;
 
     public const STATUS_ACTIVA = 'Activa';
+
     public const STATUS_NO_TOMADA = 'No tomada';
+
     public const STATUS_PAGADA = 'Pagada';
 
     public const STATUSES = [
@@ -89,7 +92,7 @@ class Policy extends Model
      */
     public function changeStatus(string $newStatus): self
     {
-        if (!in_array($newStatus, self::STATUSES)) {
+        if (! in_array($newStatus, self::STATUSES)) {
             throw new \InvalidArgumentException("Estatus inválido: {$newStatus}");
         }
 
@@ -155,6 +158,20 @@ class Policy extends Model
             "UPPER(TRIM(COALESCE(product_type, ''))) NOT IN ({$placeholders})",
             array_map('mb_strtoupper', self::BONUS_AMOUNT_EXCLUDED_PRODUCTS),
         );
+    }
+
+    /**
+     * Limita la consulta al alcance de datos del usuario autenticado.
+     */
+    public function scopeVisibleTo(Builder $query, ?User $user): Builder
+    {
+        return match (DataScope::for($user)) {
+            Role::SCOPE_ALL => $query,
+            Role::SCOPE_TEAM => $query->whereHas('agent', function (Builder $agentQuery) use ($user) {
+                $agentQuery->where('promoter_id', $user?->promoter_id ?? 0);
+            }),
+            default => $query->where('agent_id', $user?->agent_id ?? 0),
+        };
     }
 
     /**

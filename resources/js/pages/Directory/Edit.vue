@@ -2,12 +2,16 @@
 import AppLayout from '@/layouts/AppLayout.vue';
 import { Head, useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
-import { Camera, Upload, CalendarDays } from 'lucide-vue-next';
+import { Camera, Upload, CalendarDays, ShieldCheck, KeyRound, RefreshCw } from 'lucide-vue-next';
 
 const props = defineProps({
     entity: Object,
     type: String, // 'promoter' o 'agent'
     promoters: Array,
+    roles: { type: Array, default: () => [] },
+    defaultPassword: { type: String, default: 'Promotoria2026*' },
+    canManageAccess: { type: Boolean, default: false },
+    account: { type: Object, default: () => ({}) },
 });
 
 const form = useForm({
@@ -17,7 +21,20 @@ const form = useForm({
     is_active: props.entity.is_active ?? true,
     cedular_tax_enabled: props.entity.cedular_tax_enabled ?? false,
     entry_date: props.entity.entry_date || props.entity.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
+    system_access: props.account?.has_access ?? false,
+    email: props.account?.email ?? '',
+    role_id: props.account?.role_id ?? '',
+    reset_password: false,
 });
+
+const hasAccess = ref(props.account?.has_access ?? false);
+
+/**
+ * Marca la contraseña para restablecerse a la temporal al guardar.
+ */
+const markPasswordReset = () => {
+    form.reset_password = true;
+};
 
 const photoPreview = ref(props.entity.photo ? `/storage/${props.entity.photo}` : null);
 const fileInput = ref(null);
@@ -63,7 +80,7 @@ const breadcrumbs = [
 <template>
     <AppLayout :breadcrumbs="breadcrumbs">
         <Head :title="`Editar ${type === 'promoter' ? 'Promotor' : 'Agente'}`" />
-        <div class="max-w-3xl mx-auto p-4 sm:p-6 lg:p-8 transition-all duration-300">
+        <div class="w-full max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 transition-all duration-300">
             <div class="bg-white rounded-[20px] shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-gray-100 overflow-hidden">
                 
                 <!-- Encabezado -->
@@ -161,6 +178,85 @@ const breadcrumbs = [
                                 class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200"
                             />
                         </button>
+                    </div>
+
+                    <!-- Acceso al sistema -->
+                    <div v-if="canManageAccess" class="rounded-xl border border-gray-100 bg-white p-5 shadow-sm">
+                        <div class="flex items-start justify-between gap-4">
+                            <div>
+                                <label class="flex items-center text-sm font-medium text-gray-700">
+                                    <ShieldCheck class="w-4 h-4 mr-1.5 text-gray-400" /> Acceso al sistema
+                                </label>
+                                <p class="text-[13px] text-gray-400 mt-0.5">
+                                    Administra la cuenta con la que este registro inicia sesión.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                :aria-checked="form.system_access"
+                                @click="form.system_access = !form.system_access"
+                                :class="form.system_access ? 'bg-[#0f0f0f]' : 'bg-gray-200'"
+                                class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200"
+                            >
+                                <span
+                                    :class="form.system_access ? 'translate-x-6' : 'translate-x-1'"
+                                    class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200"
+                                />
+                            </button>
+                        </div>
+
+                        <p v-if="!form.system_access && hasAccess" class="mt-3 rounded-lg bg-red-50 border border-red-100 px-3 py-2 text-[13px] text-red-600">
+                            Al guardar se eliminará la cuenta de acceso de este registro.
+                        </p>
+
+                        <div v-if="form.system_access" class="mt-5 space-y-5">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                                <div class="space-y-1.5">
+                                    <label class="block text-sm font-medium text-gray-700">Correo de acceso</label>
+                                    <el-input v-model="form.email" type="email" placeholder="correo@ejemplo.com" class="w-full linear-input" />
+                                    <div v-if="form.errors.email" class="text-red-500 text-xs">{{ form.errors.email }}</div>
+                                </div>
+
+                                <div class="space-y-1.5">
+                                    <label class="block text-sm font-medium text-gray-700">Rol del sistema</label>
+                                    <el-select v-model="form.role_id" placeholder="Seleccionar rol" class="w-full linear-input">
+                                        <el-option v-for="role in roles" :key="role.id" :value="role.id" :label="role.name" />
+                                    </el-select>
+                                    <div v-if="form.errors.role_id" class="text-red-500 text-xs">{{ form.errors.role_id }}</div>
+                                </div>
+                            </div>
+
+                            <p v-if="!form.role_id" class="rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-[13px] text-amber-700">
+                                Esta cuenta no tiene rol (posiblemente su rol fue eliminado). Selecciona uno para reactivarla.
+                            </p>
+
+                            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg bg-gray-50 border border-gray-100 px-3 py-2 text-[13px] text-gray-500">
+                                <span class="flex items-center gap-2">
+                                    <KeyRound class="w-4 h-4 text-gray-400" />
+                                    Contraseña temporal:
+                                    <code class="font-mono text-gray-700">{{ defaultPassword }}</code>
+                                </span>
+
+                                <button
+                                    v-if="hasAccess"
+                                    type="button"
+                                    @click="markPasswordReset"
+                                    :disabled="form.reset_password"
+                                    class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+                                >
+                                    <RefreshCw class="w-3.5 h-3.5" />
+                                    {{ form.reset_password ? 'Se restablecerá al guardar' : 'Restablecer contraseña' }}
+                                </button>
+                            </div>
+
+                            <p v-if="!hasAccess" class="text-[13px] text-amber-600">
+                                Se creará una cuenta nueva con esta contraseña y el usuario deberá cambiarla al entrar.
+                            </p>
+                            <p v-else-if="account?.must_change_password && !form.reset_password" class="text-[13px] text-amber-600">
+                                El usuario aún no cambia su contraseña temporal.
+                            </p>
+                        </div>
                     </div>
 
                     <!-- Estado Activo / Inactivo -->

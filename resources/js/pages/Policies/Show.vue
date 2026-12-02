@@ -4,10 +4,13 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { FileText, Calendar, DollarSign, User, Percent, Receipt, Calculator, Wallet } from 'lucide-vue-next';
 import { computed } from 'vue';
 import { ElMessage } from 'element-plus';
+import { usePermissions } from '@/composables/usePermissions';
 
 const props = defineProps({
     policy: Object,
 });
+
+const { can } = usePermissions();
 
 const PCA_DEDUCTION = 1350;
 
@@ -116,7 +119,7 @@ const summary = computed(() => {
                         </div>
                     </div>
                     <div class="flex gap-3">
-                        <el-dropdown trigger="click" @command="handleStatusChange">
+                        <el-dropdown v-if="can('polizas.update')" trigger="click" @command="handleStatusChange">
                             <button class="px-4 py-2 bg-white border border-gray-200 text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50 transition-colors">
                                 Cambiar Estatus
                             </button>
@@ -132,7 +135,7 @@ const summary = computed(() => {
                                 </el-dropdown-menu>
                             </template>
                         </el-dropdown>
-                        <Link :href="route('policies.edit', policy.id)" class="px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
+                        <Link v-if="can('polizas.update')" :href="route('policies.edit', policy.id)" class="px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
                             Editar Póliza
                         </Link>
                     </div>

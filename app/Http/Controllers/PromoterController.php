@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Concerns\ManagesDirectoryAccounts;
 use App\Models\Agent;
 use App\Models\Policy;
 use App\Models\Promoter;
@@ -15,6 +16,8 @@ use Inertia\Inertia;
 
 class PromoterController extends Controller
 {
+    use ManagesDirectoryAccounts;
+
     public function __construct(private CommissionBreakdownService $commissions) {}
 
     public function index(Request $request)
@@ -40,7 +43,8 @@ class PromoterController extends Controller
         }
 
         if (! $type || $type === 'promoter') {
-            $promoters = Promoter::with('agents')
+            $promoters = Promoter::with(['agents', 'user.role'])
+                ->visibleTo($request->user())
                 ->when($search, function ($query, $search) use ($promoterIdSearch) {
                     $query->where(function ($q) use ($search, $promoterIdSearch) {
                         $q->where('name', 'like', "%{$search}%");
@@ -63,13 +67,15 @@ class PromoterController extends Controller
                     $item->type = 'promoter';
                     $item->uid = 'promoter_'.$item->id;
                     $item->display_id = 'P'.$item->id;
+                    $item->access = $this->accessSummary($item->user);
 
                     return $item;
                 });
         }
 
         if (! $type || $type === 'agent') {
-            $agents = Agent::with('promoter')
+            $agents = Agent::with(['promoter', 'user.role'])
+                ->visibleTo($request->user())
                 ->when($search, function ($query, $search) use ($agentIdSearch) {
                     $query->where(function ($q) use ($search, $agentIdSearch) {
                         $q->where('name', 'like', "%{$search}%");
@@ -92,6 +98,7 @@ class PromoterController extends Controller
                     $item->type = 'agent';
                     $item->uid = 'agent_'.$item->id;
                     $item->display_id = 'A'.$item->id;
+                    $item->access = $this->accessSummary($item->user);
 
                     return $item;
                 });
@@ -111,38 +118,53 @@ class PromoterController extends Controller
         ]);
     }
 
-    public function create()
+    public function create(Request $request)
     {
         return Inertia::render('Directory/Create', [
             'promoters' => Promoter::orderBy('name')->get(),
+            'roles' => $this->assignableRoles($request->user()),
+            'defaultPassword' => config('rbac.default_password'),
+            'canManageAccess' => $request->user()->hasPermission('directorio.access'),
         ]);
     }
 
     public function store(Request $request)
     {
-        $validated = $request->validate([
-            'name' => 'required|string|max:255',
-            'photo' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
-            'is_active' => 'boolean',
-        ]);
+        $this->ensureCanManageAccess($request);
+
+        $validated = $request->validate(
+            array_merge([
+                'name' => 'required|string|max:255',
+                'photo' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+                'is_active' => 'boolean',
+            ], $this->accessRules($request)),
+            $this->accessMessages(),
+            $this->accessAttributes(),
+        );
 
         if ($request->hasFile('photo')) {
             $validated['photo'] = $request->file('photo')->store('photos', 'public');
         }
 
-        Promoter::create($validated);
+        $promoter = Promoter::create($validated);
+
+        if ($request->has('system_access')) {
+            $this->syncDirectoryAccount($promoter, $validated, 'promoter_id');
+        }
 
         return redirect()->route('directorio')->with('success', 'Promotor registrado correctamente.');
     }
 
     public function show(Request $request, Promoter $promoter)
     {
+        $this->authorize('view', $promoter);
+
         $startDate = $request->query('start_date', now()->startOfMonth()->toDateString());
         $endDate = $request->query('end_date', now()->endOfMonth()->toDateString());
 
         // Cargar agentes con sus pólizas filtradas por el rango de fechas.
         // Solo se incluyen agentes activos O inactivos dados de baja en el mes del periodo o después.
-        $promoter->load(['agents' => function ($query) use ($startDate, $endDate) {
+        $promoter->load(['user.role', 'agents' => function ($query) use ($startDate, $endDate) {
             $query->activeInPeriod($endDate)
                 ->with(['policies' => function ($q) use ($startDate, $endDate) {
                     $q->whereBetween('issue_date', [$startDate, $endDate])
@@ -313,25 +335,50 @@ class PromoterController extends Controller
                 'start_date' => $startDate,
                 'end_date' => $endDate,
             ],
+            'access' => $this->accessDetail($promoter->user),
+            'canManageAccess' => $request->user()->hasPermission('directorio.access')
+                && $request->user()->hasPermission('directorio.update'),
         ]);
     }
 
-    public function edit(Promoter $promoter)
+    public function edit(Request $request, Promoter $promoter)
     {
+        $this->authorize('update', $promoter);
+
+        $account = $promoter->user;
+
         return Inertia::render('Directory/Edit', [
             'entity' => $promoter,
             'type' => 'promoter',
             'promoters' => Promoter::orderBy('name')->get(),
+            'roles' => $this->assignableRoles($request->user()),
+            'defaultPassword' => config('rbac.default_password'),
+            'canManageAccess' => $request->user()->hasPermission('directorio.access'),
+            'account' => [
+                'email' => $account?->email ?? '',
+                'role_id' => $account?->role_id,
+                'has_access' => $account !== null,
+                'must_change_password' => (bool) $account?->must_change_password,
+            ],
         ]);
     }
 
     public function update(Request $request, Promoter $promoter)
     {
-        $validated = $request->validate([
-            'name' => 'sometimes|required|string|max:255',
-            'photo' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
-            'is_active' => 'boolean',
-        ]);
+        $this->authorize('update', $promoter);
+        $this->ensureCanManageAccess($request);
+
+        $validated = $request->validate(
+            array_merge([
+                'name' => 'sometimes|required|string|max:255',
+                'photo' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+                'is_active' => 'boolean',
+            ], $this->accessRules($request, $promoter->user)),
+            $this->accessMessages(),
+            $this->accessAttributes(),
+        );
+
+        $this->ensureRoleOnReactivation($promoter, $validated);
 
         if ($request->hasFile('photo')) {
             // Delete old photo if exists
@@ -343,11 +390,18 @@ class PromoterController extends Controller
 
         $promoter->update($validated);
 
+        if ($request->has('system_access')) {
+            $this->syncDirectoryAccount($promoter, $validated, 'promoter_id');
+        }
+
         return redirect()->route('directorio')->with('success', 'Promotor actualizado correctamente.');
     }
 
     public function destroy(Promoter $promoter)
     {
+        $this->authorize('delete', $promoter);
+
+        $promoter->user?->delete();
         $promoter->delete();
 
         return redirect()->route('directorio')->with('success', 'Promotor eliminado correctamente.');

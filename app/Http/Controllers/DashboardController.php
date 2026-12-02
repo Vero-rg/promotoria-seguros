@@ -5,24 +5,50 @@ namespace App\Http\Controllers;
 use App\Models\Agent;
 use App\Models\Policy;
 use App\Models\Promoter;
+use App\Models\Role;
 use App\Models\Scheme;
+use App\Models\User;
 use App\Services\BonusOrchestratorService;
 use App\Services\CommissionBreakdownService;
+use App\Services\RoleDashboardService;
+use App\Support\DataScope;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 class DashboardController extends Controller
 {
-    public function __construct(private CommissionBreakdownService $commissions) {}
+    public function __construct(
+        private CommissionBreakdownService $commissions,
+        private RoleDashboardService $metrics,
+    ) {}
 
+    /**
+     * El tablero se resuelve según el alcance de datos del rol del usuario:
+     * - all  → panel administrativo de toda la promotoría.
+     * - team → panel del promotor con la producción de su equipo.
+     * - own  → panel personal del agente.
+     */
     public function index(Request $request)
+    {
+        return match (DataScope::for($request->user())) {
+            Role::SCOPE_TEAM => $this->promoterDashboard($request),
+            Role::SCOPE_OWN => $this->agentDashboard($request),
+            default => $this->adminDashboard($request),
+        };
+    }
+
+    /**
+     * Resuelve el rango de fechas del tablero y el periodo anterior comparable.
+     *
+     * @return array{filter: string, start: Carbon, end: Carbon, prev_start: Carbon, prev_end: Carbon}
+     */
+    private function resolvePeriod(Request $request): array
     {
         $filter = $request->query('filter', 'month'); // today, month, year, custom
         $customStart = $request->query('start_date');
         $customEnd = $request->query('end_date');
 
-        // ─── Calcular rango de fechas ─────────────────
         switch ($filter) {
             case 'today':
                 $startDate = now()->startOfDay();
@@ -61,16 +87,40 @@ class DashboardController extends Controller
 
         // Periodo anterior (mismo largo, un periodo atrás) para crecimiento
         $periodLength = $startDate->diffInDays($endDate) + 1;
-        $prevStart = (clone $startDate)->subDays($periodLength);
-        $prevEnd = (clone $startDate)->subDay();
+
+        return [
+            'filter' => $filter,
+            'start' => $startDate,
+            'end' => $endDate,
+            'prev_start' => (clone $startDate)->subDays($periodLength),
+            'prev_end' => (clone $startDate)->subDay(),
+        ];
+    }
+
+    /**
+     * Panel administrativo: operación completa de la promotoría.
+     */
+    private function adminDashboard(Request $request)
+    {
+        $period = $this->resolvePeriod($request);
+
+        $filter = $period['filter'];
+        $startDate = $period['start'];
+        $endDate = $period['end'];
+        $prevStart = $period['prev_start'];
+        $prevEnd = $period['prev_end'];
+        $user = $request->user();
 
         // ─── Pólizas en el periodo ─────────────────
         $policies = Policy::with('agent.promoter')
+            ->visibleTo($user)
             ->whereBetween('issue_date', [$startDate, $endDate])
             ->where('status', Policy::STATUS_PAGADA)
             ->get();
 
-        $prevPolicies = Policy::whereBetween('issue_date', [$prevStart, $prevEnd])
+        $prevPolicies = Policy::query()
+            ->visibleTo($user)
+            ->whereBetween('issue_date', [$prevStart, $prevEnd])
             ->where('status', Policy::STATUS_PAGADA)
             ->get();
 
@@ -143,7 +193,7 @@ class DashboardController extends Controller
         // Agentes activos con pólizas en el periodo
         $activeAgentsWithPolicies = Agent::with(['promoter', 'policies' => function ($q) use ($startDate, $endDate) {
             $q->whereBetween('issue_date', [$startDate, $endDate]);
-        }])->where('is_active', true)->get()->filter(fn ($a) => $a->policies->isNotEmpty());
+        }])->visibleTo($user)->where('is_active', true)->get()->filter(fn ($a) => $a->policies->isNotEmpty());
 
         foreach ($activeAgentsWithPolicies as $agent) {
             try {
@@ -163,7 +213,7 @@ class DashboardController extends Controller
         // Promotores activos con equipo con pólizas en el periodo
         $activePromotersWithActivity = Promoter::with(['agents.policies' => function ($q) use ($promoterStart, $promoterEnd) {
             $q->whereBetween('issue_date', [$promoterStart, $promoterEnd]);
-        }])->where('is_active', true)->get()->filter(function ($p) {
+        }])->visibleTo($user)->where('is_active', true)->get()->filter(function ($p) {
             return $p->agents->sum(fn ($a) => $a->policies->count()) > 0;
         });
 
@@ -189,8 +239,8 @@ class DashboardController extends Controller
         $bonusesGrowth = $prevProjectedBonuses > 0 ? round((($projectedBonuses - $prevProjectedBonuses) / $prevProjectedBonuses) * 100, 1) : 0;
 
         // Fuerza de Ventas Activa
-        $activePromoters = Promoter::where('is_active', true)->count();
-        $activeAgents = Agent::where('is_active', true)->count();
+        $activePromoters = Promoter::query()->visibleTo($user)->where('is_active', true)->count();
+        $activeAgents = Agent::query()->visibleTo($user)->where('is_active', true)->count();
 
         // ─── 2. ALERTAS INTELIGENTES ──────────────────
         // Analiza agentes y promotores contra sus esquemas de bono/comisión
@@ -212,7 +262,7 @@ class DashboardController extends Controller
         // Evaluamos los agentes más productivos (top 20 por volumen)
         $topAgentsForAlerts = Agent::with(['promoter', 'policies' => function ($q) use ($startDate, $endDate) {
             $q->whereBetween('issue_date', [$startDate, $endDate]);
-        }])->where('is_active', true)->get()
+        }])->visibleTo($user)->where('is_active', true)->get()
             ->sortByDesc(fn ($a) => $a->policies->sum('premium_amount'))
             ->take(20);
 
@@ -325,13 +375,13 @@ class DashboardController extends Controller
         //     Verifica si los agentes en su primer año, con bonos trimestrales
         //     que requieren productos, llevan al menos 1 póliza este mes.
         //     Evalúa TODOS los agentes elegibles (no solo top performers).
-        $monthlyPaceAlerts = $this->generateMonthlyProductPaceAlerts($startDate, $endDate);
+        $monthlyPaceAlerts = $this->generateMonthlyProductPaceAlerts($startDate, $endDate, $user);
         $alerts = array_merge($alerts, array_slice($monthlyPaceAlerts, 0, 10));
 
         // ── 2d. Alertas de Promotores ──────────────────────────────────
         $topPromotersForAlerts = Promoter::with(['agents.policies' => function ($q) use ($promoterStart, $promoterEnd) {
             $q->whereBetween('issue_date', [$promoterStart, $promoterEnd]);
-        }])->where('is_active', true)->get()
+        }])->visibleTo($user)->where('is_active', true)->get()
             ->sortByDesc(function ($p) {
                 return $p->agents->sum(fn ($a) => $a->policies->sum('premium_amount'));
             })
@@ -474,7 +524,7 @@ class DashboardController extends Controller
         // ─── 3. TOP 5 AGENTES ─────────────────────────
         $topAgents = Agent::with(['promoter', 'policies' => function ($q) use ($startDate, $endDate) {
             $q->whereBetween('issue_date', [$startDate, $endDate]);
-        }])->where('is_active', true)->get()
+        }])->visibleTo($user)->where('is_active', true)->get()
             ->map(function ($agent) use ($startDate, $endDate, $bonusOrchestrator) {
                 // Sparkline: daily policy count
                 $dailyData = $agent->policies
@@ -530,7 +580,7 @@ class DashboardController extends Controller
         // ─── 4. TOP 5 PROMOTORES ──────────────────────
         $topPromoters = Promoter::with(['agents.policies' => function ($q) use ($startDate, $endDate) {
             $q->whereBetween('issue_date', [$startDate, $endDate]);
-        }])->where('is_active', true)->get()
+        }])->visibleTo($user)->where('is_active', true)->get()
             ->map(function ($promoter) use ($startDate, $endDate, $bonusOrchestrator) {
                 $teamVolume = $promoter->agents->sum(function ($agent) {
                     return $agent->policies->sum('premium_amount');
@@ -587,7 +637,7 @@ class DashboardController extends Controller
 
         // ─── 5. TENDENCIAS ────────────────────────────
         // Periodos cortos se muestran por día; periodos largos, por mes.
-        $trend = $this->buildTrend($startDate, $endDate);
+        $trend = $this->metrics->buildTrend($startDate, $endDate, $user);
         $trends = $trend['points'];
 
         return Inertia::render('Dashboard/Index', [
@@ -631,46 +681,273 @@ class DashboardController extends Controller
      *
      * @return array{grouping: string, points: array<int, array{date: string, label: string, count: int, premium: float}>}
      */
-    private function buildTrend(Carbon $startDate, Carbon $endDate): array
+    /**
+     * Panel del promotor: producción de su equipo, comisiones y bonos.
+     */
+    private function promoterDashboard(Request $request)
     {
-        $grouping = $startDate->diffInDays($endDate) <= 62 ? 'day' : 'month';
+        $user = $request->user();
+        $period = $this->resolvePeriod($request);
 
-        $rows = Policy::whereBetween('issue_date', [$startDate, $endDate])
-            ->where('status', Policy::STATUS_PAGADA)
-            ->selectRaw('DATE(issue_date) as date, COUNT(*) as aggregate, COALESCE(SUM(premium_amount), 0) as premium')
-            ->groupBy('date')
-            ->orderBy('date')
-            ->get();
+        $promoter = Promoter::find($user->promoter_id);
 
-        $totals = [];
-
-        foreach ($rows as $row) {
-            $key = $grouping === 'day' ? $row->date : substr($row->date, 0, 7);
-
-            $totals[$key] ??= ['count' => 0, 'premium' => 0.0];
-            $totals[$key]['count'] += (int) $row->aggregate;
-            $totals[$key]['premium'] += (float) $row->premium;
+        if (! $promoter) {
+            return $this->missingProfile('promotor');
         }
 
-        $points = [];
-        $cursor = $grouping === 'day' ? $startDate->copy()->startOfDay() : $startDate->copy()->startOfMonth();
-        $last = $endDate->copy()->startOfDay();
+        $policies = $this->metrics->periodPolicies($user, $period['start'], $period['end']);
+        $prevPolicies = $this->metrics->periodPolicies($user, $period['prev_start'], $period['prev_end']);
 
-        while ($cursor->lessThanOrEqualTo($last)) {
-            $key = $cursor->format($grouping === 'day' ? 'Y-m-d' : 'Y-m');
-            $totals[$key] ??= ['count' => 0, 'premium' => 0.0];
+        $status = $this->metrics->statusCounts($policies);
+        $prevStatus = $this->metrics->statusCounts($prevPolicies);
+        $totals = $this->metrics->totals($policies);
+        $prevTotals = $this->metrics->totals($prevPolicies);
 
-            $points[] = [
-                'date' => $cursor->toDateString(),
-                'label' => $cursor->translatedFormat($grouping === 'day' ? 'd M' : 'M Y'),
-                'count' => $totals[$key]['count'],
-                'premium' => round($totals[$key]['premium'], 2),
+        $commission = $this->metrics->commissionTotals($policies, CommissionBreakdownService::ROLE_PROMOTER);
+        $prevCommission = $this->metrics->commissionTotals($prevPolicies, CommissionBreakdownService::ROLE_PROMOTER);
+
+        $bonus = $this->metrics->bonusSummary($promoter, $period['start'], $period['end']);
+        $team = $this->metrics->teamRows($promoter, $period['start'], $period['end']);
+        $trend = $this->metrics->buildTrend($period['start'], $period['end'], $user);
+
+        $teamSize = Agent::where('promoter_id', $promoter->id)->where('is_active', true)->count();
+
+        return Inertia::render('Dashboard/Promoter', [
+            'filter' => $period['filter'],
+            'start_date' => $period['start']->toDateString(),
+            'end_date' => $period['end']->toDateString(),
+            'profile' => [
+                'id' => $promoter->id,
+                'name' => $promoter->name,
+                'photo' => $promoter->photo,
+                'display_id' => 'P'.$promoter->id,
+                'team_size' => $teamSize,
+            ],
+            'kpis' => [
+                'policies' => $status,
+                'prev_policies' => $prevStatus,
+                'policies_growth' => $this->metrics->percentChange($status['total'], $prevStatus['total']),
+                'pna' => $totals['pna'],
+                'pca' => $totals['pca'],
+                'prev_pna' => $prevTotals['pna'],
+                'prev_pca' => $prevTotals['pca'],
+                'pca_growth' => $this->metrics->percentChange($totals['pca'], $prevTotals['pca']),
+                'commission' => $commission,
+                'prev_commission' => $prevCommission,
+                'commission_growth' => $this->metrics->percentChange($commission['net'], $prevCommission['net']),
+                'bonus_total' => $bonus['total_amount'],
+                'bonus_pending' => $bonus['pending_amount'],
+                'bonus_achieved' => $bonus['achieved'],
+                'bonus_total_schemes' => $bonus['total'],
+                'next_band' => $bonus['next_band'],
+            ],
+            'bonuses' => $bonus['items'],
+            'team' => $team,
+            'by_product' => $this->metrics->commissionsByProduct($policies, CommissionBreakdownService::ROLE_PROMOTER),
+            'alerts' => $this->promoterAlerts($team, $status),
+            'trends' => $trend['points'],
+            'trend_grouping' => $trend['grouping'],
+        ]);
+    }
+
+    /**
+     * Panel del agente: su producción personal, comisiones y bonos.
+     */
+    private function agentDashboard(Request $request)
+    {
+        $user = $request->user();
+        $period = $this->resolvePeriod($request);
+
+        $agent = Agent::with('promoter')->find($user->agent_id);
+
+        if (! $agent) {
+            return $this->missingProfile('agente');
+        }
+
+        $policies = $this->metrics->periodPolicies($user, $period['start'], $period['end']);
+        $prevPolicies = $this->metrics->periodPolicies($user, $period['prev_start'], $period['prev_end']);
+
+        $status = $this->metrics->statusCounts($policies);
+        $prevStatus = $this->metrics->statusCounts($prevPolicies);
+        $totals = $this->metrics->totals($policies);
+        $prevTotals = $this->metrics->totals($prevPolicies);
+
+        $commission = $this->metrics->commissionTotals($policies, CommissionBreakdownService::ROLE_AGENT);
+        $prevCommission = $this->metrics->commissionTotals($prevPolicies, CommissionBreakdownService::ROLE_AGENT);
+
+        $bonus = $this->metrics->bonusSummary($agent, $period['start'], $period['end'], monthlyView: true);
+        $trend = $this->metrics->buildTrend($period['start'], $period['end'], $user);
+
+        return Inertia::render('Dashboard/Agent', [
+            'filter' => $period['filter'],
+            'start_date' => $period['start']->toDateString(),
+            'end_date' => $period['end']->toDateString(),
+            'profile' => [
+                'id' => $agent->id,
+                'name' => $agent->name,
+                'photo' => $agent->photo,
+                'display_id' => 'A'.$agent->id,
+                'promoter_name' => $agent->promoter?->name,
+            ],
+            'kpis' => [
+                'policies' => $status,
+                'prev_policies' => $prevStatus,
+                'policies_growth' => $this->metrics->percentChange($status['total'], $prevStatus['total']),
+                'pna' => $totals['pna'],
+                'pca' => $totals['pca'],
+                'prev_pna' => $prevTotals['pna'],
+                'prev_pca' => $prevTotals['pca'],
+                'pca_growth' => $this->metrics->percentChange($totals['pca'], $prevTotals['pca']),
+                'commission' => $commission,
+                'prev_commission' => $prevCommission,
+                'commission_growth' => $this->metrics->percentChange($commission['net'], $prevCommission['net']),
+                'bonus_total' => $bonus['total_amount'],
+                'bonus_pending' => $bonus['pending_amount'],
+                'bonus_achieved' => $bonus['achieved'],
+                'bonus_total_schemes' => $bonus['total'],
+                'next_band' => $bonus['next_band'],
+            ],
+            'bonuses' => $bonus['items'],
+            'by_product' => $this->metrics->commissionsByProduct($policies, CommissionBreakdownService::ROLE_AGENT),
+            'recent_policies' => $this->metrics->recentPolicies($policies, CommissionBreakdownService::ROLE_AGENT),
+            'alerts' => $this->agentAlerts($bonus['items']),
+            'trends' => $trend['points'],
+            'trend_grouping' => $trend['grouping'],
+        ]);
+    }
+
+    /**
+     * Tablero de respaldo cuando el usuario aún no está vinculado al directorio.
+     */
+    private function missingProfile(string $roleLabel)
+    {
+        return Inertia::render('Dashboard/NoProfile', [
+            'role_label' => $roleLabel,
+        ]);
+    }
+
+    /**
+     * Alertas del tablero del promotor, calculadas solo con datos de su equipo.
+     *
+     * @param  array<int, array<string, mixed>>  $team
+     * @param  array{activa: int, pagada: int, no_tomada: int, total: int}  $status
+     * @return array<int, array{type: string, message: string, icon: string}>
+     */
+    private function promoterAlerts(array $team, array $status): array
+    {
+        $alerts = [];
+
+        $daysToClose = (int) now()->diffInDays(now()->endOfQuarter(), false);
+
+        if ($daysToClose > 0 && $daysToClose <= 10) {
+            $alerts[] = [
+                'type' => 'period_close',
+                'message' => "Faltan {$daysToClose} días para el cierre del trimestre. Impulsa a tu equipo a cerrar pólizas.",
+                'icon' => 'clock',
             ];
-
-            $grouping === 'day' ? $cursor->addDay() : $cursor->addMonth();
         }
 
-        return ['grouping' => $grouping, 'points' => $points];
+        foreach ($team as $row) {
+            if (! empty($row['next_band']['message'])) {
+                $alerts[] = [
+                    'type' => 'team_next_band',
+                    'message' => $row['name'].': '.$row['next_band']['message'],
+                    'icon' => 'target',
+                ];
+            }
+        }
+
+        $withoutProduction = array_values(array_filter($team, fn (array $row) => ! $row['has_production']));
+
+        foreach (array_slice($withoutProduction, 0, 3) as $row) {
+            $alerts[] = [
+                'type' => 'team_no_production',
+                'message' => $row['name'].' no registra pólizas en el periodo seleccionado.',
+                'icon' => 'alert',
+            ];
+        }
+
+        if ($status['total'] > 0) {
+            $alerts[] = [
+                'type' => 'team_summary',
+                'message' => 'Tu equipo acumula '.$status['total'].' póliza(s) en el periodo: '
+                    .$status['activa'].' activa(s), '.$status['pagada'].' pagada(s) y '
+                    .$status['no_tomada'].' no tomada(s).',
+                'icon' => 'file',
+            ];
+        }
+
+        return array_slice($alerts, 0, 10);
+    }
+
+    /**
+     * Alertas del tablero del agente, derivadas de sus propios bonos.
+     *
+     * @param  array<int, array<string, mixed>>  $bonuses
+     * @return array<int, array{type: string, message: string, icon: string}>
+     */
+    private function agentAlerts(array $bonuses): array
+    {
+        $alerts = [];
+
+        foreach ($bonuses as $bonus) {
+            if ($bonus['unlocked'] ?? false) {
+                continue;
+            }
+
+            if (! empty($bonus['next_level']['message'])) {
+                $alerts[] = [
+                    'type' => 'next_band',
+                    'message' => $bonus['next_level']['message'],
+                    'icon' => 'target',
+                ];
+
+                continue;
+            }
+
+            foreach ($bonus['conditions'] ?? [] as $condition) {
+                if ($condition['met'] ?? false) {
+                    continue;
+                }
+
+                $target = (float) ($condition['target'] ?? 0);
+
+                if ($target <= 0) {
+                    continue;
+                }
+
+                $remaining = $target - (float) ($condition['current'] ?? 0);
+                $formatted = $target >= 1000
+                    ? '$'.number_format(max(0, $remaining), 0)
+                    : rtrim(rtrim(number_format(max(0, $remaining), 2, '.', ''), '0'), '.');
+
+                $alerts[] = [
+                    'type' => 'condition_pending',
+                    'message' => 'Te falta '.$formatted.' en '.($condition['label'] ?? 'tu indicador')
+                        .' para «'.$bonus['name'].'».',
+                    'icon' => 'target',
+                ];
+
+                break;
+            }
+        }
+
+        $daysToClose = (int) now()->diffInDays(now()->endOfMonth(), false);
+
+        if ($daysToClose >= 0 && $daysToClose <= 7) {
+            array_unshift($alerts, [
+                'type' => 'period_close',
+                'message' => "Quedan {$daysToClose} días para cerrar el mes. Aprovecha para completar tus bonos.",
+                'icon' => 'clock',
+            ]);
+        }
+
+        return array_slice($alerts, 0, 6);
+    }
+
+    private function buildTrend(Carbon $startDate, Carbon $endDate, ?User $user = null): array
+    {
+        return $this->metrics->buildTrend($startDate, $endDate, $user);
     }
 
     /**
@@ -751,7 +1028,7 @@ class DashboardController extends Controller
      *
      * Genera alertas a 7 y 3 días del cierre del mes.
      */
-    private function generateMonthlyProductPaceAlerts($startDate, $endDate): array
+    private function generateMonthlyProductPaceAlerts($startDate, $endDate, ?User $user = null): array
     {
         $alerts = [];
         $now = now();
@@ -783,7 +1060,9 @@ class DashboardController extends Controller
         }
 
         // ── Cargar TODOS los agentes activos en su primer año ──────────
-        $firstYearAgents = Agent::where('is_active', true)
+        $firstYearAgents = Agent::query()
+            ->visibleTo($user)
+            ->where('is_active', true)
             ->where('created_at', '>=', $now->copy()->subYear())
             ->get();
 

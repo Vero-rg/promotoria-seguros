@@ -91,3 +91,25 @@ html {
         @apply bg-background text-foreground;
     }
 }
+
+/*
+ * Botón negro del sistema para los componentes de Element Plus (diálogos y
+ * confirmaciones). Replica el estilo de los botones principales de la app
+ * (bg-black + hover gray-800) conservando loading y estados deshabilitados.
+ * Se aplica con la clase `btn-black` en el componente.
+ */
+.el-button.btn-black {
+    --el-button-text-color: #ffffff;
+    --el-button-bg-color: #000000;
+    --el-button-border-color: #000000;
+    --el-button-hover-text-color: #ffffff;
+    --el-button-hover-bg-color: #1f2937;
+    --el-button-hover-border-color: #1f2937;
+    --el-button-active-text-color: #ffffff;
+    --el-button-active-bg-color: #111827;
+    --el-button-active-border-color: #111827;
+    --el-button-outline-color: #111827;
+    --el-button-disabled-text-color: #ffffff;
+    --el-button-disabled-bg-color: #000000;
+    --el-button-disabled-border-color: #000000;
+}

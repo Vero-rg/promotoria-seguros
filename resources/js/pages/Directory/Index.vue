@@ -1,6 +1,6 @@
 <script setup>
-import { ref, watch } from 'vue';
-import { router } from '@inertiajs/vue3';
+import { computed, ref, watch } from 'vue';
+import { router, usePage } from '@inertiajs/vue3';
 import AppLayout from '@/layouts/AppLayout.vue';
 import { Head, Link } from '@inertiajs/vue3';
 import { Users, UserCircle, Plus, Search, Edit, Trash2 } from 'lucide-vue-next';
@@ -15,6 +15,47 @@ const search = ref(props.filters?.search || '');
 const type = ref(props.filters?.type || '');
 const date = ref(props.filters?.date || '');
 const status = ref(props.filters?.status || '');
+
+// ─── Paginación (cliente) ────────────────────────────────────────────────
+const currentPage = ref(1);
+const pageSize = ref(10);
+
+const totalPeople = computed(() => (props.directory || []).length);
+const promoterCount = computed(() => (props.directory || []).filter((item) => item.type === 'promoter').length);
+const agentCount = computed(() => totalPeople.value - promoterCount.value);
+
+const paginatedDirectory = computed(() => {
+    const start = (currentPage.value - 1) * pageSize.value;
+
+    return (props.directory || []).slice(start, start + pageSize.value);
+});
+
+const rangeStart = computed(() => (totalPeople.value === 0 ? 0 : (currentPage.value - 1) * pageSize.value + 1));
+const rangeEnd = computed(() => Math.min(currentPage.value * pageSize.value, totalPeople.value));
+
+// Si cambian los filtros o el tamaño de página, se vuelve a la primera página.
+watch([totalPeople, pageSize], () => {
+    const lastPage = Math.max(1, Math.ceil(totalPeople.value / pageSize.value));
+
+    if (currentPage.value > lastPage) {
+        currentPage.value = lastPage;
+    }
+});
+
+const page = usePage();
+
+/**
+ * Verifica si el usuario autenticado tiene el permiso indicado.
+ * El Super Admin siempre tiene acceso.
+ */
+const can = (permission) => {
+    const user = page.props.auth?.user;
+
+    if (!user) return false;
+    if (user.is_super_admin) return true;
+
+    return (user.permissions || []).includes(permission);
+};
 
 const fetchDirectory = () => {
     router.get(route('directorio'), {
@@ -31,6 +72,7 @@ const fetchDirectory = () => {
 
 let timeout;
 watch([search, type, date, status], () => {
+    currentPage.value = 1;
     clearTimeout(timeout);
     timeout = setTimeout(fetchDirectory, 300);
 });
@@ -74,7 +116,7 @@ const handleDelete = (row) => {
         <div class="w-full p-4 sm:p-6 lg:p-8">
             <div class="flex justify-between items-center mb-6">
                 <h1 class="text-2xl font-semibold text-gray-900 tracking-tight">Directorio</h1>
-                <Link :href="route('promoters.create')" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
+                <Link v-if="can('directorio.create')" :href="route('promoters.create')" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
                     <Plus class="w-4 h-4 mr-2" />
                     Nuevo Registro
                 </Link>
@@ -105,7 +147,7 @@ const handleDelete = (row) => {
                 </div>
 
                 <!-- Tabla Unificada -->
-                <el-table :data="directory" style="width: 100%" row-key="uid" empty-text="No se encontraron registros." @row-click="handleRowClick" row-class-name="cursor-pointer">
+                <el-table :data="paginatedDirectory" style="width: 100%" row-key="uid" empty-text="No se encontraron registros." @row-click="handleRowClick" row-class-name="cursor-pointer">
                     
                     <!-- Columna de Expansión (Aparece a la izquierda por estar de primero) -->
                     <el-table-column type="expand">
@@ -143,7 +185,14 @@ const handleDelete = (row) => {
                     </el-table-column>
 
                     <el-table-column prop="display_id" label="ID" width="100" sortable :sort-method="sortById" />
-                    <el-table-column prop="name" label="Nombre" min-width="200" />
+                    <el-table-column label="Nombre" min-width="240">
+                        <template #default="{ row }">
+                            <div class="flex flex-col">
+                                <span class="text-sm font-medium text-gray-900">{{ row.name }}</span>
+                                <span v-if="row.access?.email" class="truncate text-xs text-gray-400">{{ row.access.email }}</span>
+                            </div>
+                        </template>
+                    </el-table-column>
                     <el-table-column label="Tipo" width="120">
                         <template #default="{ row }">
                             <el-tag :type="row.type === 'promoter' ? 'primary' : 'success'">
@@ -178,16 +227,37 @@ const handleDelete = (row) => {
                     <el-table-column label="Acciones" width="150" align="right" fixed="right">
                         <template #default="{ row }">
                             <div class="flex items-center justify-end gap-2">
-                                <button @click.stop="handleEdit(row)" class="p-2 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer" title="Editar">
+                                <button v-if="can('directorio.update')" @click.stop="handleEdit(row)" class="p-2 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer" title="Editar">
                                     <Edit class="w-4 h-4" />
                                 </button>
-                                <button @click.stop="handleDelete(row)" class="p-2 text-gray-500 hover:text-red-600 transition-colors cursor-pointer" title="Eliminar">
+                                <button v-if="can('directorio.delete')" @click.stop="handleDelete(row)" class="p-2 text-gray-500 hover:text-red-600 transition-colors cursor-pointer" title="Eliminar">
                                     <Trash2 class="w-4 h-4" />
                                 </button>
                             </div>
                         </template>
                     </el-table-column>
                 </el-table>
+
+                <!-- Totales y paginación -->
+                <div class="flex flex-col gap-3 border-t border-gray-100 bg-gray-50/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <p class="text-xs text-gray-500">
+                        Mostrando
+                        <span class="font-semibold text-gray-900">{{ rangeStart }}–{{ rangeEnd }}</span>
+                        de
+                        <span class="font-semibold text-gray-900">{{ totalPeople }}</span>
+                        personas
+                        <span class="text-gray-400">· {{ promoterCount }} promotores · {{ agentCount }} agentes</span>
+                    </p>
+                    <el-pagination
+                        v-model:current-page="currentPage"
+                        v-model:page-size="pageSize"
+                        :page-sizes="[10, 25, 50, 100]"
+                        :total="totalPeople"
+                        layout="total, sizes, prev, pager, next"
+                        background
+                        size="small"
+                    />
+                </div>
             </div>
         </div>
     </AppLayout>    
