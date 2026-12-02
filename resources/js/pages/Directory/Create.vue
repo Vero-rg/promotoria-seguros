@@ -2,10 +2,13 @@
 import AppLayout from '@/layouts/AppLayout.vue';
 import { Head, useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
-import { Camera, Upload, User, CalendarDays, Briefcase } from 'lucide-vue-next';
+import { Camera, Upload, User, CalendarDays, Briefcase, ShieldCheck, KeyRound } from 'lucide-vue-next';
 
 const props = defineProps({
     promoters: Array,
+    roles: { type: Array, default: () => [] },
+    defaultPassword: { type: String, default: 'Promotoria2026*' },
+    canManageAccess: { type: Boolean, default: false },
 });
 
 const form = useForm({
@@ -16,7 +19,30 @@ const form = useForm({
     is_active: true,
     cedular_tax_enabled: false,
     entry_date: new Date().toISOString().split('T')[0],
+    system_access: false,
+    email: '',
+    role_id: (props.roles || []).find((role) => role.slug === 'agente')?.id ?? '',
 });
+
+/**
+ * Al elegir el tipo de registro se preselecciona el rol del sistema
+ * correspondiente (promotor o agente).
+ */
+const roleIdFor = (type) => {
+    const slug = type === 'promoter' ? 'promotor' : 'agente';
+
+    return (props.roles || []).find((role) => role.slug === slug)?.id ?? '';
+};
+
+const selectType = (type) => {
+    const previousDefault = roleIdFor(form.type);
+
+    form.type = type;
+
+    if (!form.role_id || form.role_id === previousDefault) {
+        form.role_id = roleIdFor(type);
+    }
+};
 
 const photoPreview = ref(null);
 const fileInput = ref(null);
@@ -57,7 +83,7 @@ const breadcrumbs = [
 <template>
     <AppLayout :breadcrumbs="breadcrumbs">
         <Head title="Nuevo Registro" />
-        <div class="max-w-3xl mx-auto p-4 sm:p-6 lg:p-8 transition-all duration-300">
+        <div class="w-full max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 transition-all duration-300">
             <div class="bg-white rounded-[20px] shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-gray-100 overflow-hidden">
                 
                 <!-- Encabezado -->
@@ -70,11 +96,11 @@ const breadcrumbs = [
                     
                     <!-- Tipo de Registro (Segmented Control Estilo Linear) -->
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-3">Rol del usuario</label>
+                        <label class="block text-sm font-medium text-gray-700 mb-3">Tipo de usuario</label>
                         <div class="inline-flex p-1 bg-gray-100/80 rounded-xl border border-gray-200/50">
                             <button 
                                 type="button" 
-                                @click="form.type = 'agent'" 
+                                @click="selectType('agent')" 
                                 :class="form.type === 'agent' ? 'bg-white shadow-sm text-gray-900 ring-1 ring-gray-200/50' : 'text-gray-500 hover:text-gray-700'" 
                                 class="flex items-center px-6 py-2 rounded-lg text-sm font-medium transition-all duration-200"
                             >
@@ -82,7 +108,7 @@ const breadcrumbs = [
                             </button>
                             <button 
                                 type="button" 
-                                @click="form.type = 'promoter'" 
+                                @click="selectType('promoter')" 
                                 :class="form.type === 'promoter' ? 'bg-white shadow-sm text-gray-900 ring-1 ring-gray-200/50' : 'text-gray-500 hover:text-gray-700'" 
                                 class="flex items-center px-6 py-2 rounded-lg text-sm font-medium transition-all duration-200"
                             >
@@ -178,6 +204,55 @@ const breadcrumbs = [
                                 class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200"
                             />
                         </button>
+                    </div>
+
+                    <!-- Acceso al sistema -->
+                    <div v-if="canManageAccess" class="rounded-xl border border-gray-100 bg-white p-5 shadow-sm">
+                        <div class="flex items-start justify-between gap-4">
+                            <div>
+                                <label class="flex items-center text-sm font-medium text-gray-700">
+                                    <ShieldCheck class="w-4 h-4 mr-1.5 text-gray-400" /> Acceso al sistema
+                                </label>
+                                <p class="text-[13px] text-gray-400 mt-0.5">
+                                    Crea una cuenta para que este registro pueda iniciar sesión. Se asignará una contraseña temporal que deberá cambiarse al entrar.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                :aria-checked="form.system_access"
+                                @click="form.system_access = !form.system_access"
+                                :class="form.system_access ? 'bg-[#0f0f0f]' : 'bg-gray-200'"
+                                class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors duration-200"
+                            >
+                                <span
+                                    :class="form.system_access ? 'translate-x-6' : 'translate-x-1'"
+                                    class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200"
+                                />
+                            </button>
+                        </div>
+
+                        <div v-if="form.system_access" class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div class="space-y-1.5">
+                                <label class="block text-sm font-medium text-gray-700">Correo de acceso</label>
+                                <el-input v-model="form.email" type="email" placeholder="correo@ejemplo.com" class="w-full linear-input" />
+                                <div v-if="form.errors.email" class="text-red-500 text-xs">{{ form.errors.email }}</div>
+                            </div>
+
+                            <div class="space-y-1.5">
+                                <label class="block text-sm font-medium text-gray-700">Rol del sistema</label>
+                                <el-select v-model="form.role_id" placeholder="Seleccionar rol" class="w-full linear-input">
+                                    <el-option v-for="role in roles" :key="role.id" :value="role.id" :label="role.name" />
+                                </el-select>
+                                <div v-if="form.errors.role_id" class="text-red-500 text-xs">{{ form.errors.role_id }}</div>
+                            </div>
+
+                            <div class="md:col-span-2 flex items-center gap-2 rounded-lg bg-gray-50 border border-gray-100 px-3 py-2 text-[13px] text-gray-500">
+                                <KeyRound class="w-4 h-4 text-gray-400" />
+                                Contraseña temporal:
+                                <code class="font-mono text-gray-700">{{ defaultPassword }}</code>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Estado Activo / Inactivo -->

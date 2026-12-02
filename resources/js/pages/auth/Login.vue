@@ -6,13 +6,16 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AuthBase from '@/layouts/AuthLayout.vue';
-import { Head, useForm } from '@inertiajs/vue3';
+import type { SharedData } from '@/types';
+import { Head, useForm, usePage } from '@inertiajs/vue3';
 import { LoaderCircle } from 'lucide-vue-next';
 
 defineProps<{
     status?: string;
     canResetPassword: boolean;
 }>();
+
+const page = usePage<SharedData>();
 
 const form = useForm({
     email: '',
@@ -33,6 +36,14 @@ const submit = () => {
 
         <div v-if="status" class="mb-4 text-center text-sm font-medium text-green-600">
             {{ status }}
+        </div>
+
+        <!-- Cuenta inactiva o sin rol: el sistema cierra la sesión y explica el motivo -->
+        <div
+            v-if="page.props.flash?.error"
+            class="mb-4 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-center text-sm font-medium text-red-600"
+        >
+            {{ page.props.flash.error }}
         </div>
 
         <form @submit.prevent="submit" class="flex flex-col gap-6">

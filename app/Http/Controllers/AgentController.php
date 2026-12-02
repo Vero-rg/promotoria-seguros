@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Concerns\ManagesDirectoryAccounts;
 use App\Http\Requests\StoreAgentRequest;
 use App\Http\Requests\UpdateAgentRequest;
 use App\Models\Agent;
@@ -15,6 +16,8 @@ use Inertia\Inertia;
 
 class AgentController extends Controller
 {
+    use ManagesDirectoryAccounts;
+
     public function __construct(private CommissionBreakdownService $commissions) {}
 
     // El index no es necesario aquí, ya que el directorio maneja la vista general
@@ -31,23 +34,31 @@ class AgentController extends Controller
 
     public function store(StoreAgentRequest $request)
     {
+        $this->ensureCanManageAccess($request);
+
         $validated = $request->validated();
 
         if ($request->hasFile('photo')) {
             $validated['photo'] = $request->file('photo')->store('photos', 'public');
         }
 
-        Agent::create($validated);
+        $agent = Agent::create($validated);
+
+        if ($request->has('system_access')) {
+            $this->syncDirectoryAccount($agent, $validated, 'agent_id');
+        }
 
         return redirect()->route('directorio')->with('success', 'Agente registrado correctamente.');
     }
 
     public function show(Request $request, Agent $agent)
     {
+        $this->authorize('view', $agent);
+
         $startDate = $request->query('start_date', now()->startOfMonth()->toDateString());
         $endDate = $request->query('end_date', now()->endOfMonth()->toDateString());
 
-        $agent->load(['promoter', 'policies' => function ($query) use ($startDate, $endDate) {
+        $agent->load(['promoter', 'user.role', 'policies' => function ($query) use ($startDate, $endDate) {
             $query->whereBetween('issue_date', [$startDate, $endDate])->latest('issue_date');
         }]);
 
@@ -99,21 +110,42 @@ class AgentController extends Controller
                 'start_date' => $startDate,
                 'end_date' => $endDate,
             ],
+            'access' => $this->accessDetail($agent->user),
+            'canManageAccess' => $request->user()->hasPermission('directorio.access')
+                && $request->user()->hasPermission('directorio.update'),
         ]);
     }
 
-    public function edit(Agent $agent)
+    public function edit(Request $request, Agent $agent)
     {
+        $this->authorize('update', $agent);
+
+        $account = $agent->user;
+
         return Inertia::render('Directory/Edit', [
             'entity' => $agent,
             'type' => 'agent',
             'promoters' => Promoter::orderBy('name')->get(),
+            'roles' => $this->assignableRoles($request->user()),
+            'defaultPassword' => config('rbac.default_password'),
+            'canManageAccess' => $request->user()->hasPermission('directorio.access'),
+            'account' => [
+                'email' => $account?->email ?? '',
+                'role_id' => $account?->role_id,
+                'has_access' => $account !== null,
+                'must_change_password' => (bool) $account?->must_change_password,
+            ],
         ]);
     }
 
     public function update(UpdateAgentRequest $request, Agent $agent)
     {
+        $this->authorize('update', $agent);
+        $this->ensureCanManageAccess($request);
+
         $validated = $request->validated();
+
+        $this->ensureRoleOnReactivation($agent, $validated);
 
         if ($request->hasFile('photo')) {
             // Delete old photo if exists
@@ -136,11 +168,18 @@ class AgentController extends Controller
 
         $agent->update($validated);
 
+        if ($request->has('system_access')) {
+            $this->syncDirectoryAccount($agent, $validated, 'agent_id');
+        }
+
         return redirect()->route('directorio')->with('success', 'Agente actualizado correctamente.');
     }
 
     public function destroy(Agent $agent)
     {
+        $this->authorize('delete', $agent);
+
+        $agent->user?->delete();
         $agent->delete();
 
         return redirect()->route('directorio')->with('success', 'Agente eliminado correctamente.');

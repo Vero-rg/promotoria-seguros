@@ -1,30 +1,32 @@
 <script setup>
 import AppLayout from '@/layouts/AppLayout.vue';
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { Plus, FileText, Search, Edit, Trash2, MoreHorizontal, Upload, Download } from 'lucide-vue-next';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { usePermissions } from '@/composables/usePermissions';
 
 const STATUS_OPTIONS = ['Activa', 'No tomada', 'Pagada'];
 
 const IMPORT_COLUMNS = [
     { label: 'Número de póliza', required: true, example: '878901' },
     { label: 'Cliente', required: false, example: 'Juan Pérez' },
-    { label: 'Producto', required: true, example: 'METALIFE' },
-    { label: 'Agente', required: true, example: 'Nombre del agente' },
+    { label: 'Producto', required: true, example: 'Selecciona de la lista' },
+    { label: 'Agente', required: true, example: 'Selecciona de la lista' },
     { label: 'Fecha de emisión', required: true, example: '15/07/2026' },
     { label: 'PNA', required: true, example: '90000' },
-    { label: '% Retención ISR', required: true, example: '10' },
     { label: '% Impuesto cedular', required: false, example: '0' },
     { label: '% Costo facturación', required: true, example: '5' },
-    { label: 'Estatus', required: false, example: 'Activa' },
-    { label: 'Conducto de pago', required: false, example: 'Efectivo' },
+    { label: 'Estatus', required: false, example: 'Selecciona de la lista' },
+    { label: 'Conducto de pago', required: false, example: 'Selecciona de la lista' },
 ];
 
 const props = defineProps({
     policies: Array,
     promoters: Array,
 });
+
+const { can } = usePermissions();
 
 const formatCurrency = (amount) => {
     return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(amount);
@@ -72,6 +74,31 @@ const filteredPolicies = computed(() => {
         const matchesStatus = statusFilter.value === '' ? true : p.status === statusFilter.value;
         return matchesSearch && matchesAgent && matchesPromoter && matchesStatus;
     });
+});
+
+// ─── Paginación (cliente) ────────────────────────────────────────────────
+const currentPage = ref(1);
+const pageSize = ref(10);
+
+const paginatedPolicies = computed(() => {
+    const start = (currentPage.value - 1) * pageSize.value;
+
+    return filteredPolicies.value.slice(start, start + pageSize.value);
+});
+
+const rangeStart = computed(() => (filteredPolicies.value.length === 0 ? 0 : (currentPage.value - 1) * pageSize.value + 1));
+const rangeEnd = computed(() => Math.min(currentPage.value * pageSize.value, filteredPolicies.value.length));
+
+watch([search, agentFilter, promoterFilter, statusFilter], () => {
+    currentPage.value = 1;
+});
+
+watch([() => filteredPolicies.value.length, pageSize], () => {
+    const lastPage = Math.max(1, Math.ceil(filteredPolicies.value.length / pageSize.value));
+
+    if (currentPage.value > lastPage) {
+        currentPage.value = lastPage;
+    }
 });
 
 const handleStatusChange = (row, newStatus) => {
@@ -152,7 +179,7 @@ const submitImport = () => {
     <AppLayout :breadcrumbs="breadcrumbs">
         <Head title="Pólizas" />
 
-        <div class="max-w-7xl mx-200px p-4 sm:p-6 lg:p-8">
+        <div class="w-full p-4 sm:p-6 lg:p-8">
             <div class="flex justify-between items-center mb-6">
                 <h1 class="text-2xl font-semibold text-gray-900 tracking-tight flex items-center">
                     <FileText class="w-6 h-6 mr-2 text-gray-500" />
@@ -160,6 +187,7 @@ const submitImport = () => {
                 </h1>
                 <div class="flex items-center gap-3">
                     <button
+                        v-if="can('polizas.import')"
                         type="button"
                         @click="openImportDialog"
                         class="inline-flex items-center px-4 py-2 bg-white border border-gray-300 text-gray-700 text-sm font-medium rounded-lg hover:bg-gray-50 transition-colors"
@@ -167,7 +195,7 @@ const submitImport = () => {
                         <Upload class="w-4 h-4 mr-2" />
                         Importar pólizas
                     </button>
-                    <Link :href="route('policies.create')" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
+                    <Link v-if="can('polizas.create')" :href="route('policies.create')" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors">
                         <Plus class="w-4 h-4 mr-2" />
                         Nueva Póliza
                     </Link>
@@ -200,11 +228,16 @@ const submitImport = () => {
                    </div>
                </div>
 
-               <el-table :data="filteredPolicies" style="width: 100%" empty-text="No hay pólizas registradas." @row-click="handleRowClick" row-class-name="cursor-pointer">
+               <el-table :data="paginatedPolicies" style="width: 100%" empty-text="No hay pólizas registradas." @row-click="handleRowClick" row-class-name="cursor-pointer">
                    <el-table-column prop="policy_number" label="No. Póliza" min-width="120" sortable />
                    <el-table-column prop="client_name" label="Cliente" min-width="140" sortable>
                        <template #default="{ row }">
                            {{ row.client_name || '—' }}
+                       </template>
+                   </el-table-column>
+                   <el-table-column prop="product_type" label="Producto" min-width="130" sortable>
+                       <template #default="{ row }">
+                           {{ row.product_type || '—' }}
                        </template>
                    </el-table-column>
                    <el-table-column prop="agent.name" label="Agente" min-width="160" sortable>
@@ -237,13 +270,13 @@ const submitImport = () => {
                    <el-table-column label="Acciones" width="140" align="right" fixed="right">
                        <template #default="{ row }">
                            <div class="flex items-center justify-end gap-1">
-                               <button @click.stop="handleEdit(row)" class="p-2 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer" title="Editar">
+                               <button v-if="can('polizas.update')" @click.stop="handleEdit(row)" class="p-2 text-gray-500 hover:text-blue-600 transition-colors cursor-pointer" title="Editar">
                                    <Edit class="w-4 h-4" />
                                </button>
-                               <button @click.stop="handleDelete(row)" class="p-2 text-gray-500 hover:text-red-600 transition-colors cursor-pointer" title="Eliminar">
+                               <button v-if="can('polizas.delete')" @click.stop="handleDelete(row)" class="p-2 text-gray-500 hover:text-red-600 transition-colors cursor-pointer" title="Eliminar">
                                    <Trash2 class="w-4 h-4" />
                                </button>
-                               <el-dropdown trigger="click" @command="(cmd) => handleStatusChange(row, cmd)">
+                               <el-dropdown v-if="can('polizas.update')" trigger="click" @command="(cmd) => handleStatusChange(row, cmd)">
                                    <button @click.stop class="p-2 text-gray-500 hover:text-gray-700 transition-colors cursor-pointer" title="Más opciones">
                                        <MoreHorizontal class="w-4 h-4" />
                                    </button>
@@ -263,6 +296,27 @@ const submitImport = () => {
                        </template>
                    </el-table-column>
                </el-table>
+
+               <!-- Totales y paginación -->
+               <div class="flex flex-col gap-3 border-t border-gray-100 bg-gray-50/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                   <p class="text-xs text-gray-500">
+                       Mostrando
+                       <span class="font-semibold text-gray-900">{{ rangeStart }}–{{ rangeEnd }}</span>
+                       de
+                       <span class="font-semibold text-gray-900">{{ filteredPolicies.length }}</span>
+                       pólizas
+                       <span class="text-gray-400">· Total del historial: {{ policies.length }}</span>
+                   </p>
+                   <el-pagination
+                       v-model:current-page="currentPage"
+                       v-model:page-size="pageSize"
+                       :page-sizes="[10, 25, 50, 100]"
+                       :total="filteredPolicies.length"
+                       layout="total, sizes, prev, pager, next"
+                       background
+                       size="small"
+                   />
+               </div>
            </div>
         </div>
 
@@ -270,7 +324,9 @@ const submitImport = () => {
             <div class="space-y-4">
                 <div class="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800">
                     Descarga la plantilla, captura una póliza por fila y súbela aquí. Las comisiones de agente y
-                    promotor se calculan automáticamente con base en el PCA (PNA − $1,350).
+                    promotor se calculan automáticamente con base en el PCA (PNA − $1,350) y la retención de ISR
+                    se aplica siempre al 10%. En las columnas Producto, Agente, Estatus y Conducto de pago elige
+                    el valor de la lista desplegable.
                 </div>
 
                 <a

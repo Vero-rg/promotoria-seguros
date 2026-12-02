@@ -4,6 +4,7 @@ import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import { Percent, Award, Plus, ArrowRight, Edit, Trash2, AlertCircle } from 'lucide-vue-next';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { onMounted } from 'vue';
+import { usePermissions } from '@/composables/usePermissions';
 
 // Recibimos los esquemas (que desde el controlador serán solo las comisiones)
 defineProps<{
@@ -17,6 +18,8 @@ defineProps<{
         versions: Array<{ id: number; version_name: string; starts_at: string; ends_at: string | null }>;
     }>;
 }>();
+
+const { can } = usePermissions();
 
 onMounted(() => {
     const flash = (usePage().props.flash as any) || {};
@@ -61,7 +64,7 @@ const handleDelete = (schemeId: number, schemeName: string) => {
                     </div>
 
                     <!-- Botón de Crear (Apunta a la nueva estructura sugerida) -->
-                    <Link href="/esquemas/comisiones/crear" class="inline-flex items-center justify-center px-4 py-2 bg-black text-white text-sm font-medium rounded-md hover:bg-gray-800 transition-colors">
+                    <Link v-if="can('esquemas.create')" href="/esquemas/comisiones/crear" class="inline-flex items-center justify-center px-4 py-2 bg-black text-white text-sm font-medium rounded-md hover:bg-gray-800 transition-colors">
                         <Plus class="w-4 h-4 mr-2" />
                         Nueva Comisión
                     </Link>
@@ -157,10 +160,10 @@ const handleDelete = (schemeId: number, schemeName: string) => {
                         <!-- Card Footer / Actions -->
                         <div class="px-6 py-4 bg-gray-50/50 border-t border-gray-50 flex justify-between items-center">
                              <div class="flex space-x-2">
-                                 <Link :href="`/esquemas/comisiones/${scheme.id}/editar`" class="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all duration-200" title="Editar">
+                                 <Link v-if="can('esquemas.update')" :href="`/esquemas/comisiones/${scheme.id}/editar`" class="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all duration-200" title="Editar">
                                      <Edit class="w-4 h-4" />
                                  </Link>
-                                 <button @click="handleDelete(scheme.id, scheme.name)" class="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all duration-200" title="Eliminar">
+                                 <button v-if="can('esquemas.delete')" @click="handleDelete(scheme.id, scheme.name)" class="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all duration-200" title="Eliminar">
                                      <Trash2 class="w-4 h-4" />
                                  </button>
                              </div>
@@ -179,7 +182,7 @@ const handleDelete = (schemeId: number, schemeName: string) => {
                     <h3 class="mt-2 text-sm font-semibold text-gray-900">Sin comisiones</h3>
                     <p class="mt-1 text-sm text-gray-500">No has registrado ningún esquema de comisiones aún.</p>
                     <div class="mt-6">
-                        <Link href="/esquemas/comisiones/crear" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-md hover:bg-gray-800 transition-colors">
+                        <Link v-if="can('esquemas.create')" href="/esquemas/comisiones/crear" class="inline-flex items-center px-4 py-2 bg-black text-white text-sm font-medium rounded-md hover:bg-gray-800 transition-colors">
                             <Plus class="w-4 h-4 mr-2" />
                             Crear mi primera comisión
                         </Link>

@@ -1,6 +1,6 @@
 <script setup>
 import AppLayout from '@/layouts/AppLayout.vue';
-import { Head, Link, router } from '@inertiajs/vue3';
+import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import {
     AlertCircle,
     Award,
@@ -10,10 +10,14 @@ import {
     ChevronUp,
     DollarSign,
     FileText,
+    KeyRound,
+    Mail,
+    ShieldCheck,
     TrendingUp,
     UserCircle,
     UserPlus,
     Users,
+    UserX,
 } from 'lucide-vue-next';
 import { ref } from 'vue';
 import BonusPanel from './BonusPanel.vue';
@@ -23,7 +27,34 @@ const props = defineProps({
     type: String,
     stats: Object,
     filters: Object,
+    access: Object,
+    canManageAccess: Boolean,
 });
+
+const page = usePage();
+
+/**
+ * Verifica si el usuario autenticado tiene el permiso indicado.
+ * El Super Admin siempre tiene acceso.
+ */
+const can = (permission) => {
+    const user = page.props.auth?.user;
+
+    if (!user) return false;
+    if (user.is_super_admin) return true;
+
+    return (user.permissions || []).includes(permission);
+};
+
+// Etiquetas legibles del alcance de datos del rol
+const scopeLabels = {
+    all: 'Todos los registros',
+    team: 'Su equipo',
+    own: 'Solo sus registros',
+};
+
+// Ruta de edición del registro actual (para gestionar el acceso)
+const editRoute = () => route(props.type === 'promoter' ? 'promoters.edit' : 'agents.edit', props.entity.id);
 
 // ─── Formateo ──────────────────────────────────────
 const formatDate = (dateString) => {
@@ -174,7 +205,8 @@ const toggleAgent = (agentId) => {
                         </div>
                     </div>
                     <Link
-                        :href="route(type === 'promoter' ? 'promoters.edit' : 'agents.edit', entity.id)"
+                        v-if="can('directorio.update')"
+                        :href="editRoute()"
                         class="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
                     >
                         Editar
@@ -189,6 +221,15 @@ const toggleAgent = (agentId) => {
                             <div class="flex items-center text-sm text-gray-900">
                                 <Calendar class="mr-2 h-4 w-4 text-gray-400" />
                                 Registrado el: {{ formatDate(entity.created_at) }}
+                            </div>
+                            <div v-if="type === 'agent' && entity.deactivated_at" class="flex items-center text-sm text-gray-900">
+                                <Calendar class="mr-2 h-4 w-4 text-red-400" />
+                                Fecha de baja: <span class="ml-1 font-medium">{{ formatDate(entity.deactivated_at) }}</span>
+                            </div>
+                            <div v-if="type === 'agent'" class="flex items-center text-sm text-gray-900">
+                                <FileText class="mr-2 h-4 w-4 text-gray-400" />
+                                Cédula fiscal:
+                                <span class="ml-1 font-medium">{{ entity.cedular_tax_enabled ? 'Habilitada' : 'Deshabilitada' }}</span>
                             </div>
                             <div v-if="type === 'agent'" class="flex items-center text-sm text-gray-900">
                                 <UserCircle class="mr-2 h-4 w-4 text-gray-400" />
@@ -205,6 +246,74 @@ const toggleAgent = (agentId) => {
                             <div v-if="type === 'promoter'" class="flex items-center text-sm text-gray-900">
                                 <Users class="mr-2 h-4 w-4 text-gray-400" />
                                 Agentes en red: <span class="ml-1 font-medium">{{ entity.agents?.filter((a) => a.is_active).length || 0 }}</span>
+                            </div>
+                            <div v-if="entity.updated_at" class="flex items-center text-sm text-gray-500">
+                                <Calendar class="mr-2 h-4 w-4 text-gray-400" />
+                                Última actualización: {{ formatDate(entity.updated_at) }}
+                            </div>
+                        </div>
+
+                        <!-- Acceso al sistema (RBAC) -->
+                        <div class="space-y-4 md:border-l md:border-gray-100 md:pl-6">
+                            <h3 class="text-sm font-medium uppercase tracking-wider text-gray-500">Acceso al sistema</h3>
+
+                            <template v-if="access">
+                                <div class="flex items-center text-sm text-gray-900">
+                                    <Mail class="mr-2 h-4 w-4 text-gray-400" />
+                                    {{ access.email }}
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 text-sm text-gray-900">
+                                    <span class="flex items-center">
+                                        <ShieldCheck class="mr-2 h-4 w-4 text-gray-400" />
+                                        Rol: <span class="ml-1 font-medium">{{ access.role || 'Sin rol asignado' }}</span>
+                                    </span>
+                                    <span
+                                        v-if="access.role_slug === 'super-admin'"
+                                        class="rounded-full border border-purple-200 bg-purple-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-purple-700"
+                                    >
+                                        Super Admin
+                                    </span>
+                                </div>
+                                <div v-if="scopeLabels[access.data_scope]" class="flex items-center text-sm text-gray-900">
+                                    <Users class="mr-2 h-4 w-4 text-gray-400" />
+                                    Alcance de datos: <span class="ml-1 font-medium">{{ scopeLabels[access.data_scope] }}</span>
+                                </div>
+                                <div class="flex items-center text-sm">
+                                    <KeyRound class="mr-2 h-4 w-4 text-gray-400" />
+                                    <span
+                                        v-if="access.must_change_password"
+                                        class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800"
+                                    >
+                                        Contraseña temporal · cambio pendiente
+                                    </span>
+                                    <span
+                                        v-else
+                                        class="inline-flex items-center rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700"
+                                    >
+                                        Contraseña personal
+                                    </span>
+                                </div>
+                                <div v-if="access.created_at" class="flex items-center text-sm text-gray-900">
+                                    <Calendar class="mr-2 h-4 w-4 text-gray-400" />
+                                    Acceso creado el: {{ formatDate(access.created_at) }}
+                                </div>
+                                <Link
+                                    v-if="canManageAccess"
+                                    :href="editRoute()"
+                                    class="inline-flex items-center text-xs font-medium text-black hover:underline"
+                                >
+                                    Gestionar acceso →
+                                </Link>
+                            </template>
+
+                            <div v-else class="flex items-start text-sm text-gray-500">
+                                <UserX class="mr-2 mt-0.5 h-4 w-4 flex-shrink-0 text-gray-400" />
+                                <span>
+                                    Este {{ type === 'promoter' ? 'promotor' : 'agente' }} no tiene acceso al sistema.
+                                    <Link v-if="canManageAccess" :href="editRoute()" class="ml-1 font-medium text-black hover:underline">
+                                        Habilitar acceso →
+                                    </Link>
+                                </span>
                             </div>
                         </div>
                     </div>

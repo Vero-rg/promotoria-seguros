@@ -43,7 +43,22 @@ class HandleInertiaRequests extends Middleware
             'name' => config('app.name'),
             'quote' => ['message' => trim($message), 'author' => trim($author)],
             'auth' => [
-                'user' => $request->user(),
+                'user' => function () use ($request) {
+                    $user = $request->user();
+
+                    if (! $user) {
+                        return null;
+                    }
+
+                    $user->loadMissing('role.permissions');
+
+                    return array_merge($user->toArray(), [
+                        'role' => $user->role?->only(['id', 'name', 'slug', 'data_scope', 'is_system']),
+                        'permissions' => $user->permissionSlugs(),
+                        'is_super_admin' => $user->isSuperAdmin(),
+                        'must_change_password' => (bool) $user->must_change_password,
+                    ]);
+                },
             ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
