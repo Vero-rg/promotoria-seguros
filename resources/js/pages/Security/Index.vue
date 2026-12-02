@@ -26,7 +26,6 @@ interface Role {
     description: string | null;
     data_scope: 'all' | 'team' | 'own';
     is_system: boolean;
-    users_count: number;
     permissions_count: number;
     permissions?: RolePermissionRef[];
     assigned_users?: RoleUser[];
@@ -48,7 +47,7 @@ const props = defineProps<{
     roles: Role[];
     permissions: Permission[];
     modules: string[];
-    stats: { roles: number; permissions: number; users_with_access: number };
+    stats: { roles: number; permissions: number };
     can_create_permission: boolean;
 }>();
 
@@ -370,7 +369,7 @@ const deletePermission = (permission: Permission) => {
             </div>
 
             <!-- Métricas -->
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
                     <p class="text-[11px] uppercase tracking-wide text-gray-400">Roles</p>
                     <p class="mt-1 text-2xl font-semibold text-gray-900">{{ stats.roles }}</p>
@@ -378,10 +377,6 @@ const deletePermission = (permission: Permission) => {
                 <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
                     <p class="text-[11px] uppercase tracking-wide text-gray-400">Permisos</p>
                     <p class="mt-1 text-2xl font-semibold text-gray-900">{{ stats.permissions }}</p>
-                </div>
-                <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-400">Usuarios con acceso</p>
-                    <p class="mt-1 text-2xl font-semibold text-gray-900">{{ stats.users_with_access }}</p>
                 </div>
             </div>
 
@@ -435,21 +430,6 @@ const deletePermission = (permission: Permission) => {
                             <el-table-column label="Permisos" width="110" align="center">
                                 <template #default="{ row }">
                                     <span class="text-sm text-gray-700">{{ row.permissions_count }}</span>
-                                </template>
-                            </el-table-column>
-
-                            <el-table-column label="Usuarios" width="110" align="center">
-                                <template #default="{ row }">
-                                    <span
-                                        class="flex items-center justify-center text-sm text-gray-700"
-                                        :title="
-                                            row.inactive_users_count
-                                                ? `${row.active_users_count} activo(s) · ${row.inactive_users_count} inactivo(s)`
-                                                : undefined
-                                        "
-                                    >
-                                        <Users class="mr-1 h-3.5 w-3.5 text-gray-400" /> {{ row.users_count }}
-                                    </span>
                                 </template>
                             </el-table-column>
 

@@ -71,7 +71,6 @@ class RolePermissionController extends Controller
             'stats' => [
                 'roles' => $roles->count(),
                 'permissions' => $permissions->count(),
-                'users_with_access' => User::query()->whereNotNull('role_id')->count(),
             ],
             'can_create_permission' => $request->user()->isSuperAdmin(),
         ]);
